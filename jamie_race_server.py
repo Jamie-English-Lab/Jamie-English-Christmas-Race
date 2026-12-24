@@ -152,6 +152,12 @@ button{border:0;border-radius:12px;padding:13px;font-size:16px;font-weight:bold;
 .rank{background:white;border:2px solid #e0c77f;border-radius:10px;padding:9px;margin:6px 0}label{display:block;margin:10px 0;font-weight:bold}input{padding:10px;border:1px solid #cdbb90;border-radius:8px;font-size:16px}
 #adminGate{max-width:560px;margin:28px auto;padding:22px;background:#fff8e7;border:4px solid #d9b45d;border-radius:18px;text-align:center}#adminGate input{width:100%;margin:10px 0}#adminGate button{background:#0d5439;color:white;width:100%}#adminArea{display:none}
 .copy{background:#e8d7ae;color:#3d321c;margin-top:8px}.musicToggle{background:linear-gradient(120deg,#2d346d,#654aa1);color:#fff;width:100%;margin-top:10px}.note{font-size:13px;line-height:1.5;color:#665b43}
+
+.winner-banner{display:none;margin:12px 0;padding:18px 14px;text-align:center;border:3px solid #f3cf68;border-radius:16px;background:radial-gradient(circle at top,#fff4bd,#f6d76f 48%,#dda83c);color:#59370a;box-shadow:0 0 0 4px #fff5d0,0 8px 24px #7a4b1e55;animation:winnerPulse 1.4s ease-in-out infinite alternate}
+.winner-banner .winner-kicker{font-size:13px;font-weight:900;letter-spacing:2px}
+.winner-banner .winner-name{font:bold clamp(25px,4vw,38px) Georgia;margin:6px 0;text-shadow:0 2px #fff8d8}
+.winner-banner .winner-detail{font-weight:800;font-size:15px}
+@keyframes winnerPulse{from{transform:scale(1);box-shadow:0 0 0 4px #fff5d0,0 8px 24px #7a4b1e55}to{transform:scale(1.012);box-shadow:0 0 0 5px #fff8df,0 10px 30px #ffda6b99}}
 @media(max-width:850px){main{grid-template-columns:1fr}}
 </style></head><body>
 <header><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1>CHRISTMAS ORNAMENT RACE · PLAY TOGETHER!</header>
@@ -159,7 +165,7 @@ button{border:0;border-radius:12px;padding:13px;font-size:16px;font-weight:bold;
 <main id="adminArea"><section class="card"><h2>🏁 LIVE ORNAMENT RACE 🏁</h2><canvas id="board" width="900" height="1020"></canvas></section>
 <aside class="card side"><h2>📱 SCAN TO JOIN</h2><p>학생들은 가운데 FLIP!을 리듬 있게 눌러 앞으로 가고, 좌우로 장애물을 피하며, TURBO를 타이밍에 맞춰 사용합니다. 가만히 있으면 전진하지 않습니다.</p>
 <div class="qrrow"><div id="qr"></div><div><b>JOIN THE RACE!</b><div id="url"></div><div><b>ROOM:</b> <span id="roomCode"></span></div><button class="copy" id="copyLink">학생 링크 복사</button></div></div>
-<div id="status">참가자를 기다리는 중</div><b>참가자 명단</b><div id="players">아직 참가자가 없습니다.</div>
+<div id="status">참가자를 기다리는 중</div><div id="winnerBanner" class="winner-banner" aria-live="polite"><div class="winner-kicker">JAMIE ENGLISH · RACE CHAMPION</div><div class="winner-name" id="winnerName"></div><div class="winner-detail" id="winnerDetail"></div></div><b>참가자 명단</b><div id="players">아직 참가자가 없습니다.</div>
 <label>시상 인원 <input id="wc" type="number" min="1" max="10" value="3" style="width:75px"></label>
 <label>경품 이름 <input id="prize" value="크리스마스 선물" style="width:100%"></label>
 <button class="musicToggle" id="musicToggle" type="button">🎵 긴장감 음악: ON</button><p class="note" id="musicHint">경기 시작을 누르면 선생님 컴퓨터 스피커에서 긴장감 있는 오리지널 음악이 재생됩니다.</p><button class="start" id="start">🎄 레이스 시작!</button><button class="next" id="reset">다음 라운드 / 초기화</button>
@@ -266,7 +272,15 @@ async function poll(){try{
  lastPhase=state.phase;
  document.getElementById('players').innerHTML=state.players.map(p=>`<div class="rank">${esc(p.name)}${p.finished?' 🏁 '+p.rank+'등':''} · 장애물 ${p.hit_count}회 · FLIP ${p.tap_count||0}회 · COMBO x${p.combo||0} ${p.stunned?'💥 충돌':p.boosting?'🚀 TURBO':''}</div>`).join('')||'아직 참가자가 없습니다.';
  document.getElementById('status').textContent=state.phase==='lobby'?`참가자 ${state.players.length}명 · 대기 중 · 장애물 코스`:state.phase==='race'?'장애물 피하며 레이스 진행 중!':'레이스 종료!';
- document.getElementById('results').innerHTML=state.winners.map(w=>`<div class="rank">${w.rank}등 🏆 ${esc(w.name)} · 장애물 ${w.hits||0}회</div>`).join('')||'<div class="rank">아직 결과가 없습니다.</div>';
+ const champion=state.winners.find(w=>w.rank===1);
+ const winnerBanner=document.getElementById('winnerBanner');
+ if(champion){
+   winnerBanner.style.display='block';
+   document.getElementById('winnerName').textContent=champion.name+' 학생';
+   document.getElementById('winnerDetail').textContent=state.phase==='finished'?'🎉 1등 우승! 축하합니다! 🎉':'🥇 현재 1등 · 다른 선수들의 결승을 기다리는 중';
+ }else{winnerBanner.style.display='none';}
+ const medals={1:'🥇',2:'🥈',3:'🥉'};
+ document.getElementById('results').innerHTML=state.winners.slice(0,3).map(w=>`<div class="rank">${medals[w.rank]||'🏅'} <b>${w.rank}등 ${esc(w.name)}</b>${w.rank===1?' · 🏆 최종 우승':''} · 장애물 ${w.hits||0}회</div>`).join('')||'<div class="rank">아직 결과가 없습니다.</div>';
  draw();
  }catch(e){document.getElementById('status').textContent=e.message}}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -305,12 +319,16 @@ button{border:0;border-radius:16px;font-size:20px;font-weight:bold;padding:15px;
 #boost{width:100%;height:64px;margin-top:12px;background:linear-gradient(#ef566d,#a7193e);color:white;box-shadow:0 5px 0 #67152d}
 #boost:disabled{opacity:.48;filter:grayscale(.4)}#boost.cool{background:linear-gradient(#77778b,#45455a);box-shadow:0 5px 0 #29293f}
 #msg{font-weight:bold;margin:10px 0;color:#0d5038;min-height:36px;line-height:1.35}
+#finishBanner{display:none;margin:12px 0;padding:16px 10px;border:3px solid #e9c35c;border-radius:16px;background:linear-gradient(135deg,#fff3bd,#f3ce63);color:#59370a;box-shadow:0 5px 18px #b9852b55;animation:winnerPulse 1.2s ease-in-out infinite alternate}
+#finishTitle{font:bold 27px Georgia;margin-bottom:5px}
+#finishDetail{font-weight:800;font-size:15px}
+@keyframes winnerPulse{from{transform:scale(1)}to{transform:scale(1.018)}}
 #hitCount{font-weight:bold;color:#9c2635}small{color:#69715f;line-height:1.5;display:block;margin-top:10px}
 .tip{background:#fff;border:1px dashed #c8a451;border-radius:12px;padding:9px;color:#514522;font-size:13px;line-height:1.55;margin-top:10px}
 @media(max-width:360px){.controls button{font-size:16px}#flip{font-size:17px}}
 </style></head><body><div class="card"><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1><h2>PINBALL DODGE RACE</h2>
 <div id="join"><p>이름을 입력하고 핀볼 레이스에 참가하세요!</p><input id="name" maxlength="14" placeholder="내 이름" autocomplete="nickname"><button class="join" id="enter">🎁 레이스 참가하기</button></div>
-<div id="game" hidden><h2 id="hello"></h2><div class="gamehud"><div id="msg">선생님이 시작할 때까지 기다려 주세요.</div><div class="metrics"><span>💥 충돌 <strong id="hitCount">0</strong></span><span>🔥 콤보 <strong id="combo">0</strong></span><span>🏁 진행 <strong id="percent">0%</strong></span></div></div>
+<div id="game" hidden><h2 id="hello"></h2><div id="finishBanner" aria-live="assertive"><div id="finishTitle">🏆 1등 우승!</div><div id="finishDetail"></div></div><div class="gamehud"><div id="msg">선생님이 시작할 때까지 기다려 주세요.</div><div class="metrics"><span>💥 충돌 <strong id="hitCount">0</strong></span><span>🔥 콤보 <strong id="combo">0</strong></span><span>🏁 진행 <strong id="percent">0%</strong></span></div></div>
 <canvas id="miniTrack" width="420" height="360"></canvas><div class="track"><div class="bar" id="bar"></div></div>
 <div class="controls"><button id="left">⬅️<br>LEFT</button><button id="flip">👆 FLIP!<br><small style="color:#064c43;margin:2px 0 0">계속 눌러 전진!</small></button><button id="right">RIGHT<br>➡️</button></div>
 <button id="boost" disabled>⚡ TURBO! (한 번에 강하게!)</button>
@@ -345,7 +363,7 @@ mg.fillStyle=running?'#7dffb2':'#ffe28a';mg.font='bold 13px Arial';mg.fillText(r
 }
 function renderLoop(){if(pid&&lastState){const p=lastState.players?.find(v=>v.id===pid);if(p)drawMini(p,lastState)}requestAnimationFrame(renderLoop)}
 async function poll(){if(!pid)return;try{let r=await fetch('/api/state?room='+encodeURIComponent(roomCode)),s=await r.json(),p=s.players?.find(v=>v.id===pid);if(!r.ok||!p){document.getElementById('msg').textContent=s.error||'참가 정보가 초기화됐어요. 선생님께 다시 참가 링크를 받아 주세요.';boostButton.disabled=true;return}lastState=s;let pct=Math.round(p.progress*100);document.getElementById('bar').style.width=pct+'%';document.getElementById('percent').textContent=pct+'%';document.getElementById('hitCount').textContent=p.hit_count+'회';document.getElementById('combo').textContent='x'+(p.combo||0);boostButton.disabled=s.phase!=='race'||p.finished||!p.turbo_ready;boostButton.classList.toggle('cool',!p.turbo_ready);boostButton.textContent=p.turbo_ready?'⚡ TURBO! (타이밍 공격)':'🚀 TURBO 충전 중';
-if(p.stunned)document.getElementById('msg').textContent='💥 '+p.last_hit+' 충돌! 공이 튕겼어요. 다시 FLIP!';else if(s.phase==='lobby')document.getElementById('msg').textContent='선생님이 시작할 때까지 기다려 주세요!';else if(s.phase==='race'&&p.finished)document.getElementById('msg').textContent='결승선 통과! 🎉';else if(s.phase==='race')document.getElementById('msg').textContent=p.drive_active?'🔥 계속 FLIP! 좌우로 피하고 콤보를 이어가요!':'👆 멈춰 있어요! 가운데 FLIP!을 눌러야 앞으로 가요!';else document.getElementById('msg').textContent=p.finished?`축하해요! ${p.rank}등입니다!`:'레이스가 끝났어요!';
+if(p.finished){const medal=p.rank===1?'🥇':p.rank===2?'🥈':p.rank===3?'🥉':'🏁';const title=p.rank===1?'🏆 1등 우승!':`${medal} ${p.rank}등 도착!`;document.getElementById('finishBanner').style.display='block';document.getElementById('finishTitle').textContent=title;document.getElementById('finishDetail').textContent=p.rank===1?'축하해요! 가장 먼저 결승선을 통과했어요!':`축하해요! ${p.rank}등으로 결승선을 통과했어요!`;document.getElementById('msg').textContent=title+' 축하합니다!';}else{document.getElementById('finishBanner').style.display='none';if(p.stunned)document.getElementById('msg').textContent='💥 '+p.last_hit+' 충돌! 공이 튕겼어요. 다시 FLIP!';else if(s.phase==='lobby')document.getElementById('msg').textContent='선생님이 시작할 때까지 기다려 주세요!';else if(s.phase==='race')document.getElementById('msg').textContent=p.drive_active?'🔥 계속 FLIP! 좌우로 피하고 콤보를 이어가요!':'👆 멈춰 있어요! 가운데 FLIP!을 눌러야 앞으로 가요!';else document.getElementById('msg').textContent='레이스가 끝났어요!';}
 }catch(e){document.getElementById('msg').textContent='연결이 잠시 끊겼어요. 다시 연결 중입니다.'}setTimeout(poll,220)}
 </script></body></html>'''
 
