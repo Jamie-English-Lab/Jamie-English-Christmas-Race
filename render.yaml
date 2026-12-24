@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: jamie-english-christmas-race
+    runtime: python
+    plan: free
+    buildCommand: "echo 'No external packages required'"
+    startCommand: python jamie_race_server.py
+    healthCheckPath: /health
+    envVars:
+      - key: JAMIE_TEACHER_PIN
+        generateValue: true
