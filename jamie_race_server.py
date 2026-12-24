@@ -59,9 +59,11 @@ def snapshot():
         return {
             "phase": room["phase"],
             "players": [
-                {**{k: p[k] for k in ("id", "name", "color", "x", "progress", "finished", "rank", "hit_count", "last_hit")},
+                {**{k: p[k] for k in ("id", "name", "color", "x", "progress", "finished", "rank", "hit_count", "last_hit", "combo", "tap_count")},
                  "stunned": now < p["slow_until"],
-                 "boosting": bool(p["boost"] and now - p["touch"] < 0.4)}
+                 "drive_active": now < p["drive_until"],
+                 "boosting": now < p["turbo_until"],
+                 "turbo_ready": now >= p["turbo_ready_at"]}
                 for p in room["players"].values()
             ],
             "winners": list(room["winners"]),
@@ -89,30 +91,42 @@ def physics():
             for p in room["players"].values():
                 if p["finished"]:
                     continue
-                fresh = now - p["touch"] < 0.4
-                p["x"] = max(0.055, min(0.945, p["x"] + (p["steer"] * 0.014 if fresh else 0) + (0.5 - p["x"]) * 0.0007))
+                fresh = now - p["touch"] < 0.45
+                p["x"] = max(0.055, min(0.945, p["x"] + (p["steer"] * 0.020 if fresh else 0) + (0.5 - p["x"]) * 0.00035))
 
-                # A player can hit each obstacle only once per round.
-                for hazard in HAZARDS:
-                    if hazard["id"] in p["hit_ids"]:
-                        continue
-                    if abs(p["progress"] - hazard["progress"]) <= 0.0065:
-                        hx = hazard_x(hazard, elapsed)
-                        if abs(p["x"] - hx) <= (hazard["width"] / 2 + 0.045):
-                            p["hit_ids"].add(hazard["id"])
-                            p["hit_count"] += 1
-                            p["last_hit"] = hazard["label"]
-                            p["slow_until"] = now + 0.9
-                            # Small bounce away from the obstacle makes the hit visible.
-                            p["x"] = max(0.055, min(0.945, p["x"] + (0.085 if p["x"] <= hx else -0.085)))
-                            break
-
-                fresh = now - p["touch"] < 0.4
+                # Students must tap FLIP to keep moving. No input means no forward progress.
+                drive_active = now < p["drive_until"]
+                turbo_active = now < p["turbo_until"]
                 stunned = now < p["slow_until"]
-                base_speed = 0.0033 + (0.0031 if p["boost"] and fresh else 0)
-                if stunned:
-                    base_speed *= 0.22
-                p["progress"] = min(1, p["progress"] + base_speed)
+                moving = drive_active or turbo_active
+
+                # A player can hit each obstacle once, but only while actually moving through it.
+                if moving:
+                    for hazard in HAZARDS:
+                        if hazard["id"] in p["hit_ids"]:
+                            continue
+                        if abs(p["progress"] - hazard["progress"]) <= 0.0075:
+                            hx = hazard_x(hazard, elapsed)
+                            if abs(p["x"] - hx) <= (hazard["width"] / 2 + 0.045):
+                                p["hit_ids"].add(hazard["id"])
+                                p["hit_count"] += 1
+                                p["last_hit"] = hazard["label"]
+                                p["slow_until"] = now + 1.15
+                                p["drive_until"] = min(p["drive_until"], now + 0.12)
+                                # Bounce sideways and slightly backward for a visible pinball-like penalty.
+                                p["x"] = max(0.055, min(0.945, p["x"] + (0.12 if p["x"] <= hx else -0.12)))
+                                p["progress"] = max(0.0, p["progress"] - 0.006)
+                                p["combo"] = 0
+                                break
+
+                # Base motion is deliberately zero unless the student presses FLIP or TURBO.
+                if moving:
+                    base_speed = (0.0028 + min(p["combo"], 8) * 0.00018) if drive_active else 0.0
+                    if turbo_active:
+                        base_speed += 0.0048
+                    if stunned:
+                        base_speed *= 0.20
+                    p["progress"] = min(1, p["progress"] + base_speed)
                 if p["progress"] >= 1:
                     p["finished"] = True
                     p["rank"] = len(room["winners"]) + 1
@@ -143,14 +157,14 @@ button{border:0;border-radius:12px;padding:13px;font-size:16px;font-weight:bold;
 <header><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1>CHRISTMAS ORNAMENT RACE · PLAY TOGETHER!</header>
 <section id="adminGate"><h2>TEACHER ACCESS</h2><p>선생님 PIN을 입력하면 학생용 QR 코드와 게임 관리 화면이 열립니다.</p><input id="pin" type="password" placeholder="선생님 PIN" autocomplete="current-password"><button id="connect">게임 관리 화면 열기</button><p id="gateMsg" class="note">PIN은 배포 설정에서 지정한 값입니다.</p></section>
 <main id="adminArea"><section class="card"><h2>🏁 LIVE ORNAMENT RACE 🏁</h2><canvas id="board" width="900" height="1020"></canvas></section>
-<aside class="card side"><h2>📱 SCAN TO JOIN</h2><p>학생들은 Wi-Fi 또는 휴대폰 데이터로 접속해 좌우로 움직이며 네온 장애물을 피하세요. 부딪히면 잠시 느려집니다.</p>
+<aside class="card side"><h2>📱 SCAN TO JOIN</h2><p>학생들은 가운데 FLIP!을 리듬 있게 눌러 앞으로 가고, 좌우로 장애물을 피하며, TURBO를 타이밍에 맞춰 사용합니다. 가만히 있으면 전진하지 않습니다.</p>
 <div class="qrrow"><div id="qr"></div><div><b>JOIN THE RACE!</b><div id="url"></div><div><b>ROOM:</b> <span id="roomCode"></span></div><button class="copy" id="copyLink">학생 링크 복사</button></div></div>
 <div id="status">참가자를 기다리는 중</div><b>참가자 명단</b><div id="players">아직 참가자가 없습니다.</div>
 <label>시상 인원 <input id="wc" type="number" min="1" max="10" value="3" style="width:75px"></label>
 <label>경품 이름 <input id="prize" value="크리스마스 선물" style="width:100%"></label>
 <button class="musicToggle" id="musicToggle" type="button">🎵 긴장감 음악: ON</button><p class="note" id="musicHint">경기 시작을 누르면 선생님 컴퓨터 스피커에서 긴장감 있는 오리지널 음악이 재생됩니다.</p><button class="start" id="start">🎄 레이스 시작!</button><button class="next" id="reset">다음 라운드 / 초기화</button>
 <h3>🏆 결과</h3><div id="results"><div class="rank">아직 결과가 없습니다.</div></div><p><button id="copyResults">결과 복사</button></p>
-<p class="note">레이스에는 레이저 게이트·움직이는 스위퍼·선물 상자 장애물이 있습니다. 장애물에 부딪히면 약 1초간 감속합니다. 학생 이름과 경기 결과는 현재 서버 메모리에만 임시 저장됩니다. 서버가 재시작되면 초기화됩니다. 게임을 진행하는 동안 이 선생님 화면을 열어두세요.</p></aside></main>
+<p class="note">학생은 FLIP! 버튼을 눌러야 전진합니다. 좌우로 레이저 게이트와 스위퍼를 피하고, TURBO는 5초마다 한 번씩 쓸 수 있습니다. 충돌하면 뒤로 튕기고 잠시 감속합니다. 학생 이름과 경기 결과는 현재 서버 메모리에만 임시 저장됩니다. 서버가 재시작되면 초기화됩니다. 게임을 진행하는 동안 이 선생님 화면을 열어두세요.</p></aside></main>
 <script>
 let state=null,teacherPin='',joinUrl='',roomCode='',pollTimer=null;
 const c=document.getElementById('board'),g=c.getContext('2d');
@@ -250,7 +264,7 @@ async function poll(){try{
  if(lastPhase==='race'&&state.phase==='finished'){stopMusic();playFinishCue();}
  if(state.phase==='lobby'&&lastPhase==='race')stopMusic();
  lastPhase=state.phase;
- document.getElementById('players').innerHTML=state.players.map(p=>`<div class="rank">${esc(p.name)}${p.finished?' 🏁 '+p.rank+'등':''} · 장애물 ${p.hit_count}회 ${p.stunned?'💥 감속 중':p.boosting?'⚡ BOOST':''}</div>`).join('')||'아직 참가자가 없습니다.';
+ document.getElementById('players').innerHTML=state.players.map(p=>`<div class="rank">${esc(p.name)}${p.finished?' 🏁 '+p.rank+'등':''} · 장애물 ${p.hit_count}회 · FLIP ${p.tap_count||0}회 · COMBO x${p.combo||0} ${p.stunned?'💥 충돌':p.boosting?'🚀 TURBO':''}</div>`).join('')||'아직 참가자가 없습니다.';
  document.getElementById('status').textContent=state.phase==='lobby'?`참가자 ${state.players.length}명 · 대기 중 · 장애물 코스`:state.phase==='race'?'장애물 피하며 레이스 진행 중!':'레이스 종료!';
  document.getElementById('results').innerHTML=state.winners.map(w=>`<div class="rank">${w.rank}등 🏆 ${esc(w.name)} · 장애물 ${w.hits||0}회</div>`).join('')||'<div class="rank">아직 결과가 없습니다.</div>';
  draw();
@@ -271,63 +285,68 @@ document.getElementById('copyLink').onclick=()=>navigator.clipboard?.writeText(j
 document.getElementById('copyResults').onclick=()=>{let t=(state?.winners||[]).map(w=>`${w.rank}등 ${w.name}`).join('\n');navigator.clipboard?.writeText(t).then(()=>alert('결과를 복사했어요.')).catch(()=>alert(t))};
 </script></body></html>'''
 
-PLAYER = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Jamie Race Player</title>
+PLAYER = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Jamie Pinball Race Player</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;text-align:center;padding:14px;background:radial-gradient(ellipse at top,#34246e 0,#12102f 52%,#080d27 100%);font-family:Arial,sans-serif;color:#fff4d8}.card{max-width:480px;margin:auto;padding:18px;background:linear-gradient(160deg,#fff9ec,#f1e4c6);color:#173d36;border:3px solid #e4c46c;border-radius:23px;box-shadow:0 12px 34px #0008}.brand{font:bold 23px Georgia;letter-spacing:2px;color:#0d5038}h1{font:bold 25px Georgia;margin:6px;color:#a51d32}h2{font-size:18px;margin:8px}input{width:100%;padding:15px;border:2px solid #d8c38f;border-radius:12px;font-size:20px;text-align:center}button{border:0;border-radius:16px;font-size:23px;font-weight:bold;padding:18px;touch-action:none;user-select:none}.join{width:100%;margin-top:12px;background:#0d5439;color:#fff1c7}.gamehud{background:#101337;border:2px solid #7665cc;border-radius:15px;padding:10px;color:#eafcff;margin:10px 0}.gamehud strong{color:#ffe28a}#miniTrack{width:100%;height:auto;display:block;border-radius:15px;border:2px solid #5be9df;background:#090d28;box-shadow:0 0 18px #35ddd366}.track{height:14px;background:#d6d0bd;border-radius:20px;overflow:hidden;margin:10px 0}.bar{height:100%;width:0;background:linear-gradient(90deg,#16c99b,#e4c44b)}.controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.controls button{height:82px;background:linear-gradient(#f5d980,#c18b2c);color:#49320b;box-shadow:0 5px 0 #8c6421}.controls button:active,#boost:active{transform:translateY(3px);box-shadow:none}#boost{width:100%;height:66px;margin-top:12px;background:linear-gradient(#ef566d,#a7193e);color:white;box-shadow:0 5px 0 #67152d}#boost.boostOn{background:linear-gradient(#42c878,#087b49);box-shadow:0 5px 0 #07552f}#boost:disabled{opacity:.48;filter:grayscale(.4)}#msg{font-weight:bold;margin:10px 0;color:#0d5038;min-height:26px}#hitCount{font-weight:bold;color:#9c2635}small{color:#69715f;line-height:1.5}
-</style></head><body><div class="card"><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1><h2>NEON ORNAMENT DODGE RACE</h2>
-<div id="join"><p>이름을 입력하고 장애물 레이스에 참가하세요!</p><input id="name" maxlength="14" placeholder="내 이름" autocomplete="nickname"><button class="join" id="enter">🎁 레이스 참가하기</button></div>
-<div id="game" hidden><h2 id="hello"></h2><div class="gamehud"><div id="msg">선생님이 시작할 때까지 기다려 주세요.</div><div>장애물 충돌 <strong id="hitCount">0회</strong></div></div><canvas id="miniTrack" width="420" height="360"></canvas><div class="track"><div class="bar" id="bar"></div></div><div class="controls"><button id="left">⬅️ LEFT</button><button id="right">RIGHT ➡️</button></div><button id="boost" disabled>⚡ BOOST 시작하기</button><p><small>다가오는 레이저와 움직이는 장애물을 피해 좌우로 이동하세요.<br>장애물에 부딪히면 잠시 느려져요. 빈틈을 찾아 통과하세요!</small></p></div></div>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;text-align:center;padding:12px;background:radial-gradient(ellipse at top,#39245f 0,#11102d 58%,#05091d 100%);font-family:Arial,sans-serif;color:#fff4d8;touch-action:manipulation}
+.card{max-width:500px;margin:auto;padding:16px;background:linear-gradient(160deg,#fff9ec,#f1e4c6);color:#173d36;border:3px solid #e4c46c;border-radius:23px;box-shadow:0 12px 34px #0008}
+.brand{font:bold 22px Georgia;letter-spacing:2px;color:#0d5038}h1{font:bold 24px Georgia;margin:6px;color:#a51d32}h2{font-size:18px;margin:7px}
+input{width:100%;padding:15px;border:2px solid #d8c38f;border-radius:12px;font-size:20px;text-align:center}
+button{border:0;border-radius:16px;font-size:20px;font-weight:bold;padding:15px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
+.join{width:100%;margin-top:12px;background:#0d5439;color:#fff1c7}
+.gamehud{background:#101337;border:2px solid #7665cc;border-radius:15px;padding:10px;color:#eafcff;margin:10px 0}.gamehud strong{color:#ffe28a}
+#miniTrack{width:100%;height:auto;display:block;border-radius:15px;border:2px solid #5be9df;background:#090d28;box-shadow:0 0 18px #35ddd366}
+.track{height:15px;background:#d6d0bd;border-radius:20px;overflow:hidden;margin:10px 0}.bar{height:100%;width:0;background:linear-gradient(90deg,#16c99b,#e4c44b)}
+.metrics{display:flex;justify-content:space-between;gap:8px;font-weight:bold;color:#26345d;font-size:14px}.metrics span{background:#fff;border-radius:10px;padding:7px 10px;flex:1}
+.controls{display:grid;grid-template-columns:1fr 1.2fr 1fr;gap:8px;margin-top:12px;align-items:stretch}
+.controls button{min-height:82px;background:linear-gradient(#f5d980,#c18b2c);color:#49320b;box-shadow:0 5px 0 #8c6421;padding:10px 4px;font-size:18px}
+#flip{background:linear-gradient(145deg,#50f2d1,#08a98b);color:#063d38;box-shadow:0 5px 0 #087b70;font-size:19px}
+#flip:active{transform:translateY(4px);box-shadow:none;filter:brightness(1.12)}
+.controls button:active{transform:translateY(3px);box-shadow:none}
+#boost{width:100%;height:64px;margin-top:12px;background:linear-gradient(#ef566d,#a7193e);color:white;box-shadow:0 5px 0 #67152d}
+#boost:disabled{opacity:.48;filter:grayscale(.4)}#boost.cool{background:linear-gradient(#77778b,#45455a);box-shadow:0 5px 0 #29293f}
+#msg{font-weight:bold;margin:10px 0;color:#0d5038;min-height:36px;line-height:1.35}
+#hitCount{font-weight:bold;color:#9c2635}small{color:#69715f;line-height:1.5;display:block;margin-top:10px}
+.tip{background:#fff;border:1px dashed #c8a451;border-radius:12px;padding:9px;color:#514522;font-size:13px;line-height:1.55;margin-top:10px}
+@media(max-width:360px){.controls button{font-size:16px}#flip{font-size:17px}}
+</style></head><body><div class="card"><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1><h2>PINBALL DODGE RACE</h2>
+<div id="join"><p>이름을 입력하고 핀볼 레이스에 참가하세요!</p><input id="name" maxlength="14" placeholder="내 이름" autocomplete="nickname"><button class="join" id="enter">🎁 레이스 참가하기</button></div>
+<div id="game" hidden><h2 id="hello"></h2><div class="gamehud"><div id="msg">선생님이 시작할 때까지 기다려 주세요.</div><div class="metrics"><span>💥 충돌 <strong id="hitCount">0</strong></span><span>🔥 콤보 <strong id="combo">0</strong></span><span>🏁 진행 <strong id="percent">0%</strong></span></div></div>
+<canvas id="miniTrack" width="420" height="360"></canvas><div class="track"><div class="bar" id="bar"></div></div>
+<div class="controls"><button id="left">⬅️<br>LEFT</button><button id="flip">👆 FLIP!<br><small style="color:#064c43;margin:2px 0 0">계속 눌러 전진!</small></button><button id="right">RIGHT<br>➡️</button></div>
+<button id="boost" disabled>⚡ TURBO! (한 번에 강하게!)</button>
+<div class="tip">🎯 <b>게임 방법</b><br>① 가운데 <b>FLIP!</b>을 리듬 있게 계속 눌러야 앞으로 가요.<br>② 왼쪽·오른쪽으로 장애물을 피하세요.<br>③ 위험한 구간에서는 <b>TURBO</b>를 사용하세요.<br>가만히 있으면 공도 멈춰요!</div></div></div>
 <script>
 const roomCode=new URLSearchParams(location.search).get('room')||'';
-let pid=null,playerToken='',steer=0,boost=false,lastState=null,sendBusy=false,sendAgain=false;
-const mini=document.getElementById('miniTrack'),mg=mini.getContext('2d'),boostButton=document.getElementById('boost');
+let pid=null,playerToken='',steer=0,lastState=null,sendBusy=false,sendAgain=false,turboTimer=null,lastTurboReady=true;
+const mini=document.getElementById('miniTrack'),mg=mini.getContext('2d'),boostButton=document.getElementById('boost'),flipButton=document.getElementById('flip');
 async function post(url,data){let r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,room:roomCode})}),d=await r.json();if(!r.ok)throw Error(d.error||'오류');return d}
 document.getElementById('enter').onclick=async()=>{try{if(!roomCode)throw Error('선생님이 보내준 참가 링크로 다시 접속해 주세요.');let d=await post('/api/join',{name:document.getElementById('name').value});pid=d.id;playerToken=d.token;document.getElementById('join').hidden=true;document.getElementById('game').hidden=false;document.getElementById('hello').textContent='🎄 '+d.name+' 선수, 준비!';poll();requestAnimationFrame(renderLoop)}catch(e){alert(e.message)}};
-// Direction buttons are press-and-hold. Pointer capture prevents mobile touch from
-// being cancelled when the finger drifts slightly outside the button.
-function bindDirection(id,direction){
- const el=document.getElementById(id);
- el.addEventListener('pointerdown',e=>{e.preventDefault();try{el.setPointerCapture(e.pointerId)}catch(_){}steer=direction;send()});
- const release=e=>{e.preventDefault();steer=0;send()};
- ['pointerup','pointercancel','lostpointercapture'].forEach(v=>el.addEventListener(v,release));
-}
-// BOOST is tap-to-toggle on phones. This is more reliable than requiring a long press.
-function updateBoostButton(){boostButton.classList.toggle('boostOn',boost);boostButton.textContent=boost?'⚡ BOOST ON · 한 번 더 눌러 끄기':'⚡ BOOST 시작하기';}
-boostButton.addEventListener('click',()=>{if(lastState?.phase!=='race')return;const p=lastState.players?.find(v=>v.id===pid);if(p?.finished)return;boost=!boost;updateBoostButton();send()});
-async function send(){
- if(!pid)return;
- if(sendBusy){sendAgain=true;return;}
- sendBusy=true;
- try{await post('/api/control',{id:pid,token:playerToken,steer,boost})}catch(e){}
- finally{sendBusy=false;if(sendAgain){sendAgain=false;send()}}
-}
+function bindDirection(id,direction){const el=document.getElementById(id);el.addEventListener('pointerdown',e=>{e.preventDefault();try{el.setPointerCapture(e.pointerId)}catch(_){}steer=direction;send()});const release=e=>{e.preventDefault();steer=0;send()};['pointerup','pointercancel','lostpointercapture'].forEach(v=>el.addEventListener(v,release));}
+async function send(){if(!pid)return;if(sendBusy){sendAgain=true;return}sendBusy=true;try{await post('/api/control',{id:pid,token:playerToken,steer})}catch(e){}finally{sendBusy=false;if(sendAgain){sendAgain=false;send()}}}
+async function flip(){if(!pid||lastState?.phase!=='race')return;const p=lastState.players?.find(v=>v.id===pid);if(!p||p.finished)return;flipButton.animate([{transform:'scale(1)'},{transform:'scale(.94)'},{transform:'scale(1)'}],{duration:130});try{await post('/api/control',{id:pid,token:playerToken,steer,pulse:true})}catch(e){document.getElementById('msg').textContent='연결이 잠시 끊겼어요. 다시 눌러주세요.'}}
+flipButton.addEventListener('pointerdown',e=>{e.preventDefault();flip()});
+async function turbo(){if(!pid||lastState?.phase!=='race')return;const p=lastState.players?.find(v=>v.id===pid);if(!p||p.finished||!p.turbo_ready)return;boostButton.disabled=true;boostButton.classList.add('cool');boostButton.textContent='🚀 TURBO 충전 중...';try{await post('/api/control',{id:pid,token:playerToken,steer,turbo:true})}catch(e){} }
+boostButton.addEventListener('click',turbo);
 bindDirection('left',-1);bindDirection('right',1);
-setInterval(()=>{if(pid&&(steer!==0||boost))send()},160);
-window.addEventListener('blur',()=>{steer=0;send()});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){steer=0;send()}});
-function drawMini(p,s){
- const w=420,h=360,now=performance.now();mg.clearRect(0,0,w,h);
- let bg=mg.createLinearGradient(0,0,0,h);bg.addColorStop(0,'#11143b');bg.addColorStop(1,'#080b24');mg.fillStyle=bg;mg.fillRect(0,0,w,h);
- // Stars and moving road marks make forward running visible instead of only side-to-side motion.
- for(let i=0;i<28;i++){mg.fillStyle=i%2?'#6deaff88':'#ffffff66';mg.beginPath();mg.arc((i*83+21)%w,(i*53+17)%h,1.5,0,Math.PI*2);mg.fill()}
- mg.strokeStyle='#38e6cf';mg.lineWidth=5;mg.shadowColor='#38e6cf';mg.shadowBlur=12;mg.beginPath();mg.moveTo(15,0);mg.lineTo(15,h);mg.moveTo(w-15,0);mg.lineTo(w-15,h);mg.stroke();mg.shadowBlur=0;
- const running=s.phase==='race'&&!p.finished,scroll=running?(p.progress*1100+now*.055)%72:0;
- mg.strokeStyle='#ffffff55';mg.lineWidth=3;mg.setLineDash([22,24]);
- for(let x of [148,272]){mg.beginPath();mg.moveTo(x,-72+scroll);mg.lineTo(x,h+72);mg.stroke()}mg.setLineDash([]);
- // Approaching hazards move DOWN toward the runner as progress increases.
- (s.obstacles||[]).forEach(o=>{let ahead=o.progress-p.progress;if(ahead<-.015||ahead>.34)return;let y=30+((.34-ahead)/.34)*250,x=24+o.current_x*372,ww=o.width*372;mg.save();mg.translate(x,y);mg.shadowColor=o.color;mg.shadowBlur=18;mg.fillStyle=o.color;mg.beginPath();mg.roundRect(-ww/2,-9,ww,18,8);mg.fill();mg.fillStyle='#fff';mg.beginPath();mg.roundRect(-ww/2+4,-3,ww-8,6,3);mg.fill();mg.restore()});
- // Ornament runner bounces and leaves speed trails while BOOST is active.
- let px=24+p.x*372,py=304+(running?Math.sin(now/75)*3:0);
- if(p.boosting||boost){mg.save();mg.strokeStyle='#ffdf70';mg.lineWidth=4;mg.globalAlpha=.8;for(let i=0;i<3;i++){mg.beginPath();mg.moveTo(px-22-i*5,py+7+i*5);mg.lineTo(px-42-i*7,py+7+i*5);mg.stroke()}mg.restore()}
- mg.save();mg.shadowColor=p.color;mg.shadowBlur=22;mg.fillStyle=p.color;mg.beginPath();mg.arc(px,py,16,0,Math.PI*2);mg.fill();mg.strokeStyle='#fff';mg.lineWidth=3;mg.stroke();
- if(running){mg.strokeStyle='#ffe7a6';mg.lineWidth=4;mg.lineCap='round';const swing=Math.sin(now/70)*8;mg.beginPath();mg.moveTo(px-5,py+12);mg.lineTo(px-11+swing,py+25);mg.moveTo(px+5,py+12);mg.lineTo(px+11-swing,py+25);mg.stroke()}mg.restore();
- mg.fillStyle='#fff0b7';mg.font='bold 13px Arial';mg.textAlign='center';mg.fillText('YOU',px,py-24);mg.fillStyle=boost?'#7dffb2':'#b8c8ff';mg.font='bold 12px Arial';mg.fillText(boost?'⚡ BOOST ACTIVE':'AUTO RUN · MOVE TO DODGE',w/2,h-10);
+setInterval(()=>{if(pid&&steer!==0)send()},150);
+window.addEventListener('blur',()=>{steer=0;send()});document.addEventListener('visibilitychange',()=>{if(document.hidden){steer=0;send()}});
+function roundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function drawMini(p,s){const w=420,h=360,now=performance.now();mg.clearRect(0,0,w,h);let bg=mg.createLinearGradient(0,0,0,h);bg.addColorStop(0,'#11143b');bg.addColorStop(1,'#080b24');mg.fillStyle=bg;mg.fillRect(0,0,w,h);
+for(let i=0;i<36;i++){mg.fillStyle=i%3?'#6deaff88':'#ffffff66';mg.beginPath();mg.arc((i*83+21)%w,(i*53+17)%h,1.5,0,Math.PI*2);mg.fill()}
+mg.strokeStyle='#38e6cf';mg.lineWidth=5;mg.shadowColor='#38e6cf';mg.shadowBlur=12;mg.beginPath();mg.moveTo(15,0);mg.lineTo(15,h);mg.moveTo(w-15,0);mg.lineTo(w-15,h);mg.stroke();mg.shadowBlur=0;
+const running=s.phase==='race'&&!p.finished&&p.drive_active,scroll=running?(p.progress*1100+now*.055)%72:0;mg.strokeStyle='#ffffff55';mg.lineWidth=3;mg.setLineDash([22,24]);for(let x of [148,272]){mg.beginPath();mg.moveTo(x,-72+scroll);mg.lineTo(x,h+72);mg.stroke()}mg.setLineDash([]);
+// Approaching moving obstacles: the player sees the gap before reaching it.
+(s.obstacles||[]).forEach(o=>{let ahead=o.progress-p.progress;if(ahead<-.018||ahead>.34)return;let y=30+((.34-ahead)/.34)*250,x=24+o.current_x*372,ww=o.width*372;mg.save();mg.translate(x,y);mg.shadowColor=o.color;mg.shadowBlur=18;if(o.kind==='sweeper'){mg.rotate(Math.sin((s.elapsed||0)*o.speed+o.phase)*.2)}mg.fillStyle=o.color;roundRect(mg,-ww/2,-9,ww,18,8);mg.fill();mg.fillStyle='#fff';roundRect(mg,-ww/2+4,-3,ww-8,6,3);mg.fill();mg.restore()});
+// Pegs and pinball bumpers enrich the track.
+for(let row=0;row<5;row++){for(let col=0;col<6;col++){let x=50+col*64+(row%2)*28,y=58+row*48+((p.progress*140)%48);mg.beginPath();mg.arc(x,y,4,0,Math.PI*2);mg.fillStyle='#f5ca64';mg.shadowColor='#f5ca64';mg.shadowBlur=8;mg.fill();mg.shadowBlur=0}}
+const px=24+p.x*372,py=304+(running?Math.sin(now/55)*4:0);if(p.boosting){mg.save();mg.strokeStyle='#ffdf70';mg.lineWidth=5;for(let i=0;i<5;i++){mg.beginPath();mg.moveTo(px-20-i*5,py+5+i*4);mg.lineTo(px-42-i*7,py+5+i*4);mg.stroke()}mg.restore()}
+mg.save();mg.shadowColor=p.color;mg.shadowBlur=24;mg.fillStyle=p.color;mg.beginPath();mg.arc(px,py,17,0,Math.PI*2);mg.fill();mg.strokeStyle='#fff';mg.lineWidth=3;mg.stroke();mg.restore();mg.fillStyle='#fff0b7';mg.font='bold 13px Arial';mg.textAlign='center';mg.fillText('YOU',px,py-25);
+mg.fillStyle=running?'#7dffb2':'#ffe28a';mg.font='bold 13px Arial';mg.fillText(running?'FLIP POWER!':'TAP FLIP TO MOVE',w/2,h-12);
 }
 function renderLoop(){if(pid&&lastState){const p=lastState.players?.find(v=>v.id===pid);if(p)drawMini(p,lastState)}requestAnimationFrame(renderLoop)}
-async function poll(){if(!pid)return;try{let r=await fetch('/api/state?room='+encodeURIComponent(roomCode)),s=await r.json(),p=s.players?.find(v=>v.id===pid);if(!r.ok||!p){document.getElementById('msg').textContent=s.error||'참가 정보가 초기화됐어요. 선생님께 다시 참가 링크를 받아 주세요.';boostButton.disabled=true;return}lastState=s;document.getElementById('bar').style.width=(p.progress*100)+'%';document.getElementById('hitCount').textContent=p.hit_count+'회';boostButton.disabled=s.phase!=='race'||p.finished;if(s.phase!=='race'&&boost){boost=false;updateBoostButton()}if(p.boosting!==boost&&s.phase==='race'){/* local tap state remains authoritative while control heartbeat is active */}
- document.getElementById('msg').textContent=p.stunned?'💥 '+p.last_hit+' 충돌! 잠시 감속 중!':s.phase==='lobby'?'선생님이 레이스를 시작할 때까지 기다려 주세요!':s.phase==='race'?(p.finished?'결승선 통과! 🎉':boost?'⚡ BOOST 작동 중! 장애물을 피해 달려요!':'자동으로 달리는 중! BOOST를 눌러 더 빨리 달려요!'):(p.finished?`축하해요! ${p.rank}등입니다!`:'레이스가 끝났어요!');
- }catch(e){document.getElementById('msg').textContent='연결이 잠시 끊겼어요. 다시 연결 중입니다.'}
- setTimeout(poll,220)}
+async function poll(){if(!pid)return;try{let r=await fetch('/api/state?room='+encodeURIComponent(roomCode)),s=await r.json(),p=s.players?.find(v=>v.id===pid);if(!r.ok||!p){document.getElementById('msg').textContent=s.error||'참가 정보가 초기화됐어요. 선생님께 다시 참가 링크를 받아 주세요.';boostButton.disabled=true;return}lastState=s;let pct=Math.round(p.progress*100);document.getElementById('bar').style.width=pct+'%';document.getElementById('percent').textContent=pct+'%';document.getElementById('hitCount').textContent=p.hit_count+'회';document.getElementById('combo').textContent='x'+(p.combo||0);boostButton.disabled=s.phase!=='race'||p.finished||!p.turbo_ready;boostButton.classList.toggle('cool',!p.turbo_ready);boostButton.textContent=p.turbo_ready?'⚡ TURBO! (타이밍 공격)':'🚀 TURBO 충전 중';
+if(p.stunned)document.getElementById('msg').textContent='💥 '+p.last_hit+' 충돌! 공이 튕겼어요. 다시 FLIP!';else if(s.phase==='lobby')document.getElementById('msg').textContent='선생님이 시작할 때까지 기다려 주세요!';else if(s.phase==='race'&&p.finished)document.getElementById('msg').textContent='결승선 통과! 🎉';else if(s.phase==='race')document.getElementById('msg').textContent=p.drive_active?'🔥 계속 FLIP! 좌우로 피하고 콤보를 이어가요!':'👆 멈춰 있어요! 가운데 FLIP!을 눌러야 앞으로 가요!';else document.getElementById('msg').textContent=p.finished?`축하해요! ${p.rank}등입니다!`:'레이스가 끝났어요!';
+}catch(e){document.getElementById('msg').textContent='연결이 잠시 끊겼어요. 다시 연결 중입니다.'}setTimeout(poll,220)}
 </script></body></html>'''
 
 
@@ -415,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
                     "x": 0.5, "progress": 0.0, "finished": False, "rank": None,
                     "steer": 0, "boost": False, "touch": time.time(),
                     "hit_count": 0, "last_hit": "", "slow_until": 0.0, "hit_ids": set(),
+                    "drive_until": 0.0, "last_tap": 0.0, "combo": 0, "tap_count": 0,
+                    "turbo_until": 0.0, "turbo_ready_at": 0.0,
                 }
             return self.send_json({"id": pid, "token": room["players"][pid]["token"], "name": name})
 
@@ -427,8 +448,24 @@ class Handler(BaseHTTPRequestHandler):
                     player["steer"] = max(-1, min(1, float(data.get("steer", 0))))
                 except (TypeError, ValueError):
                     player["steer"] = 0
-                player["boost"] = bool(data.get("boost"))
-                player["touch"] = time.time()
+                now = time.time()
+                player["touch"] = now
+                if data.get("pulse"):
+                    interval = now - player["last_tap"] if player["last_tap"] else 0
+                    if 0.20 <= interval <= 0.75:
+                        player["combo"] = min(12, player["combo"] + 1)
+                    else:
+                        player["combo"] = 1
+                    player["last_tap"] = now
+                    player["tap_count"] += 1
+                    # Each press powers the ball for a short window. No tapping = no forward motion.
+                    player["drive_until"] = max(player["drive_until"], now + 0.38)
+                if data.get("turbo") and now >= player["turbo_ready_at"]:
+                    player["turbo_until"] = now + 1.35
+                    player["turbo_ready_at"] = now + 5.0
+                    player["drive_until"] = max(player["drive_until"], now + 1.35)
+                    player["combo"] = max(player["combo"], 3)
+                player["boost"] = False
             return self.send_json({"ok": True})
 
         if path == "/api/start":
@@ -441,7 +478,9 @@ class Handler(BaseHTTPRequestHandler):
                 for player in room["players"].values():
                     player.update({"x": 0.5, "progress": 0.0, "finished": False, "rank": None,
                                    "steer": 0, "boost": False, "touch": time.time(),
-                                   "hit_count": 0, "last_hit": "", "slow_until": 0.0, "hit_ids": set()})
+                                   "hit_count": 0, "last_hit": "", "slow_until": 0.0, "hit_ids": set(),
+                                   "drive_until": 0.0, "last_tap": 0.0, "combo": 0, "tap_count": 0,
+                                   "turbo_until": 0.0, "turbo_ready_at": 0.0})
             return self.send_json({"ok": True})
 
         if path == "/api/reset":
