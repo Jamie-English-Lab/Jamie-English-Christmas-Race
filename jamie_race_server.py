@@ -2,6 +2,7 @@
 Uses Python standard library only. Designed for Render Web Services.
 """
 import json
+import math
 import os
 import secrets
 import socket
@@ -22,21 +23,52 @@ room = {
     "winners": [],
     "winner_count": 3,
     "prize": "크리스마스 선물",
+    "race_started_at": None,
 }
 palette = ["#d52d42", "#ee922b", "#e2bf35", "#42a35a", "#21a6a5", "#4779d1",
            "#9560c5", "#d9679a", "#8caa3e", "#d45e38", "#32977d", "#b34b76"]
 
+# Shared obstacle course. Students see the same moving hazards in real time.
+# x/width are normalized to the track width (0..1).
+HAZARDS = [
+    {"id": "h1a", "progress": 0.12, "x": 0.22, "width": 0.22, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "LASER GATE", "kind": "beam", "color": "#52f6d2"},
+    {"id": "h1b", "progress": 0.12, "x": 0.79, "width": 0.22, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "LASER GATE", "kind": "beam", "color": "#52f6d2"},
+    {"id": "h2", "progress": 0.23, "x": 0.50, "width": 0.17, "amp": 0.27, "speed": 1.25, "phase": 0.5, "label": "MOVING SWEEPER", "kind": "sweeper", "color": "#ff4e9b"},
+    {"id": "h3a", "progress": 0.35, "x": 0.19, "width": 0.21, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "ENERGY BLOCK", "kind": "block", "color": "#ffb13b"},
+    {"id": "h3b", "progress": 0.35, "x": 0.55, "width": 0.21, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "ENERGY BLOCK", "kind": "block", "color": "#ffb13b"},
+    {"id": "h4", "progress": 0.47, "x": 0.50, "width": 0.16, "amp": 0.29, "speed": 1.65, "phase": 1.8, "label": "SPINNING BAR", "kind": "sweeper", "color": "#a88cff"},
+    {"id": "h5a", "progress": 0.59, "x": 0.23, "width": 0.23, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "GIFT CRATE", "kind": "block", "color": "#ff6b6b"},
+    {"id": "h5b", "progress": 0.59, "x": 0.80, "width": 0.22, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "GIFT CRATE", "kind": "block", "color": "#ff6b6b"},
+    {"id": "h6", "progress": 0.71, "x": 0.50, "width": 0.18, "amp": 0.30, "speed": 1.4, "phase": 2.4, "label": "NEON SWEEPER", "kind": "sweeper", "color": "#55a7ff"},
+    {"id": "h7a", "progress": 0.83, "x": 0.20, "width": 0.22, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "FINAL GATE", "kind": "beam", "color": "#52f6d2"},
+    {"id": "h7b", "progress": 0.83, "x": 0.78, "width": 0.22, "amp": 0.0, "speed": 1.0, "phase": 0.0, "label": "FINAL GATE", "kind": "beam", "color": "#52f6d2"},
+]
+
+
+def hazard_x(hazard, elapsed):
+    center = hazard["x"] + hazard["amp"] * math.sin(elapsed * hazard["speed"] + hazard["phase"])
+    half = hazard["width"] / 2
+    return max(half + 0.025, min(1 - half - 0.025, center))
+
 
 def snapshot():
     with lock:
+        now = time.time()
+        start = room.get("race_started_at")
+        elapsed = max(0.0, now - start) if start else 0.0
         return {
             "phase": room["phase"],
             "players": [
-                {k: p[k] for k in ("id", "name", "color", "x", "progress", "finished", "rank")}
+                {**{k: p[k] for k in ("id", "name", "color", "x", "progress", "finished", "rank", "hit_count", "last_hit")},
+                 "stunned": now < p["slow_until"]}
                 for p in room["players"].values()
             ],
             "winners": list(room["winners"]),
             "prize": room["prize"],
+            "obstacles": [
+                {**h, "current_x": hazard_x(h, elapsed)} for h in HAZARDS
+            ],
+            "elapsed": elapsed,
         }
 
 
@@ -47,22 +79,29 @@ def valid_room(code):
 def physics():
     while True:
         time.sleep(0.07)
+        now = time.time()
         with lock:
             if room["phase"] != "race":
                 continue
+            start = room.get("race_started_at") or now
+            elapsed = max(0.0, now - start)
             for p in room["players"].values():
                 if p["finished"]:
                     continue
-                fresh = time.time() - p["touch"] < 0.4
-                p["x"] = max(0.06, min(0.94, p["x"] + (p["steer"] * 0.012 if fresh else 0) + (0.5 - p["x"]) * 0.001))
-                p["progress"] = min(1, p["progress"] + (0.0034 + (0.0035 if p["boost"] and fresh else 0)))
-                if p["progress"] >= 1:
-                    p["finished"] = True
-                    p["rank"] = len(room["winners"]) + 1
-                    room["winners"].append({"rank": p["rank"], "name": p["name"]})
-            if len(room["winners"]) >= room["winner_count"] or (room["players"] and all(p["finished"] for p in room["players"].values())):
-                room["phase"] = "finished"
+                fresh = now - p["touch"] < 0.4
+                p["x"] = max(0.055, min(0.945, p["x"] + (p["steer"] * 0.014 if fresh else 0) + (0.5 - p["x"]) * 0.0007))
 
+                # A player can hit each obstacle only once per round.
+                for hazard in HAZARDS:
+                    if hazard["id"] in p["hit_ids"]:
+                        continue
+                    if abs(p["progress"] - hazard["progress"]) <= 0.0065:
+                        hx = hazard_x(hazard, elapsed)
+                        if abs(p["x"] - hx) <= (hazard["width"] / 2 + 0.045):
+                            p["hit_ids"].add(hazard["id"])
+                            p["hit_count"] += 1
+                            p["last_hit"] = hazard["label"]
+                            p["slow_until"] = now + 0.9
 
 threading.Thread(target=physics, daemon=True).start()
 
@@ -86,25 +125,39 @@ button{border:0;border-radius:12px;padding:13px;font-size:16px;font-weight:bold;
 <header><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1>CHRISTMAS ORNAMENT RACE · PLAY TOGETHER!</header>
 <section id="adminGate"><h2>TEACHER ACCESS</h2><p>선생님 PIN을 입력하면 학생용 QR 코드와 게임 관리 화면이 열립니다.</p><input id="pin" type="password" placeholder="선생님 PIN" autocomplete="current-password"><button id="connect">게임 관리 화면 열기</button><p id="gateMsg" class="note">PIN은 배포 설정에서 지정한 값입니다.</p></section>
 <main id="adminArea"><section class="card"><h2>🏁 LIVE ORNAMENT RACE 🏁</h2><canvas id="board" width="900" height="1020"></canvas></section>
-<aside class="card side"><h2>📱 SCAN TO JOIN</h2><p>학생들은 학원 Wi-Fi 또는 휴대폰 데이터를 사용해 QR 코드로 접속할 수 있습니다.</p>
+<aside class="card side"><h2>📱 SCAN TO JOIN</h2><p>학생들은 Wi-Fi 또는 휴대폰 데이터로 접속해 좌우로 움직이며 네온 장애물을 피하세요. 부딪히면 잠시 느려집니다.</p>
 <div class="qrrow"><div id="qr"></div><div><b>JOIN THE RACE!</b><div id="url"></div><div><b>ROOM:</b> <span id="roomCode"></span></div><button class="copy" id="copyLink">학생 링크 복사</button></div></div>
 <div id="status">참가자를 기다리는 중</div><b>참가자 명단</b><div id="players">아직 참가자가 없습니다.</div>
 <label>시상 인원 <input id="wc" type="number" min="1" max="10" value="3" style="width:75px"></label>
 <label>경품 이름 <input id="prize" value="크리스마스 선물" style="width:100%"></label>
 <button class="start" id="start">🎄 레이스 시작!</button><button class="next" id="reset">다음 라운드 / 초기화</button>
 <h3>🏆 결과</h3><div id="results"><div class="rank">아직 결과가 없습니다.</div></div><p><button id="copyResults">결과 복사</button></p>
-<p class="note">학생 이름과 경기 결과는 현재 서버 메모리에만 임시 저장됩니다. 서버가 재시작되면 초기화됩니다. 게임을 진행하는 동안 이 선생님 화면을 열어두세요.</p></aside></main>
+<p class="note">레이스에는 레이저 게이트·움직이는 스위퍼·선물 상자 장애물이 있습니다. 장애물에 부딪히면 약 1초간 감속합니다. 학생 이름과 경기 결과는 현재 서버 메모리에만 임시 저장됩니다. 서버가 재시작되면 초기화됩니다. 게임을 진행하는 동안 이 선생님 화면을 열어두세요.</p></aside></main>
 <script>
 let state=null,teacherPin='',joinUrl='',roomCode='',pollTimer=null;const c=document.getElementById('board'),g=c.getContext('2d');
-function draw(){g.clearRect(0,0,900,1020);let bg=g.createLinearGradient(0,0,0,1020);bg.addColorStop(0,'#fffdf4');bg.addColorStop(1,'#f0dfb9');g.fillStyle=bg;g.fillRect(0,0,900,1020);
-for(let xx of [18,867]){g.fillStyle='#b92535';g.fillRect(xx,0,15,1020);for(let y=0;y<1020;y+=45){g.fillStyle='#fff3dc';g.fillRect(xx,y,15,20)}}
-g.fillStyle='#0d5038';g.fillRect(45,90,810,8);g.font='bold 28px Georgia';g.textAlign='center';g.fillText('❄ START ❄',450,75);
-for(let r=0;r<10;r++)for(let k=0;k<9;k++){g.beginPath();g.arc(90+k*90+(r%2?45:0),180+r*68,8,0,7);g.fillStyle='#d9ad4d';g.fill();g.strokeStyle='#fff0bd';g.lineWidth=3;g.stroke()}
-[['🎁',240,460],['🎁',660,560],['🎄',450,740]].forEach(a=>{g.font='48px serif';g.fillText(a[0],a[1],a[2])});
-g.fillStyle='#b92535';g.fillRect(45,920,810,10);g.fillStyle='#9d1e2e';g.font='bold 30px Georgia';g.fillText('🏁 FINISH 🏁',450,965);
-for(let i=0;i<6;i++){g.fillStyle=i===0?'#d6aa39':'#0d5038';g.beginPath();g.roundRect(48+i*137,970,122,42,10);g.fill();g.fillStyle='white';g.font='bold 20px Arial';g.fillText(['1st','2nd','3rd','4th','5th','6th'][i],109+i*137,998)}
-if(state)state.players.forEach(p=>{let xx=65+p.x*770,yy=120+p.progress*780;g.beginPath();g.arc(xx,yy,24,0,7);g.fillStyle=p.color;g.fill();g.strokeStyle='#ffe7a4';g.lineWidth=4;g.stroke();g.fillStyle='white';g.font='bold 12px Arial';g.fillText(p.name.slice(0,6),xx,yy+4)})}
-async function poll(){try{state=await(await fetch('/api/state?room='+encodeURIComponent(roomCode),{headers:{'X-Teacher-Pin':teacherPin}})).json();if(!state.players)throw Error('관리 인증이 만료됐어요. 새로고침 후 PIN을 다시 입력해 주세요.');document.getElementById('players').innerHTML=state.players.map(p=>`<div class="rank">${esc(p.name)}${p.finished?' 🏁 '+p.rank+'등':''}</div>`).join('')||'아직 참가자가 없습니다.';document.getElementById('status').textContent=state.phase==='lobby'?`참가자 ${state.players.length}명 · 대기 중`:state.phase==='race'?'레이스 진행 중!':'레이스 종료!';document.getElementById('results').innerHTML=state.winners.map(w=>`<div class="rank">${w.rank}등 🏆 ${esc(w.name)}</div>`).join('')||'<div class="rank">아직 결과가 없습니다.</div>';draw()}catch(e){document.getElementById('status').textContent=e.message}}
+function roundRect(x,y,w,h,r){g.beginPath();g.roundRect(x,y,w,h,r);}
+function draw(){
+ g.clearRect(0,0,900,1020);
+ let bg=g.createLinearGradient(0,0,0,1020);bg.addColorStop(0,'#090b25');bg.addColorStop(.55,'#17113c');bg.addColorStop(1,'#080d27');g.fillStyle=bg;g.fillRect(0,0,900,1020);
+ // Space grid and stars
+ for(let i=0;i<85;i++){let x=(i*137+31)%900,y=(i*233+47)%1020;g.globalAlpha=.25+(i%4)*.12;g.fillStyle=i%3===0?'#67efff':i%3===1?'#c5a2ff':'#ffffff';g.beginPath();g.arc(x,y,(i%3)+1,0,Math.PI*2);g.fill()}g.globalAlpha=1;
+ // Neon rails
+ let rail=g.createLinearGradient(0,0,900,0);rail.addColorStop(0,'#1ef5cb');rail.addColorStop(.5,'#8dff7a');rail.addColorStop(1,'#1ef5cb');g.shadowColor='#36f4d5';g.shadowBlur=24;g.strokeStyle=rail;g.lineWidth=13;g.beginPath();g.moveTo(48,24);g.lineTo(48,996);g.moveTo(852,24);g.lineTo(852,996);g.stroke();g.shadowBlur=0;
+ g.strokeStyle='#ffffff22';g.lineWidth=2;for(let y=110;y<950;y+=105){g.beginPath();g.moveTo(62,y);g.lineTo(838,y);g.stroke()}
+ g.textAlign='center';g.fillStyle='#8ff8ee';g.font='bold 22px Arial';g.fillText('NEON DODGE COURSE  ·  AVOID THE OBSTACLES!',450,42);
+ g.fillStyle='#d9faff';g.font='bold 25px Georgia';g.fillText('❄ START ❄',450,88);
+ // Hazards are fixed in course space; moving ones slide left/right.
+ if(state?.obstacles){state.obstacles.forEach(h=>{let x=65+h.current_x*770,y=120+h.progress*780,w=h.width*770;
+   g.save();g.translate(x,y);g.shadowColor=h.color;g.shadowBlur=24;
+   if(h.kind==='sweeper'){g.rotate(Math.sin((state.elapsed||0)*h.speed+h.phase)*.22);roundRect(-w/2,-10,w,20,10);g.fillStyle=h.color;g.fill();roundRect(-w/2,-4,w,8,4);g.fillStyle='#ffffff';g.fill();}
+   else {roundRect(-w/2,-13,w,26,9);g.fillStyle=h.color;g.fill();roundRect(-w/2+5,-5,w-10,10,5);g.fillStyle='#fff5ff';g.fill();}
+   g.shadowBlur=0;g.fillStyle='#fff';g.font='bold 12px Arial';g.textAlign='center';g.fillText(h.kind==='sweeper'?'SWEEP!':'DODGE!',0,-22);g.restore();
+ })}
+ g.fillStyle='#ffdc89';g.font='bold 24px Georgia';g.fillText('🏁 FINISH 🏁',450,972);
+ // Player orbs with glow and name tags
+ if(state)state.players.forEach(p=>{let xx=65+p.x*770,yy=120+p.progress*780;g.save();g.shadowColor=p.color;g.shadowBlur=25;g.beginPath();g.arc(xx,yy,23,0,Math.PI*2);g.fillStyle=p.color;g.fill();g.shadowBlur=0;g.strokeStyle='#ffffff';g.lineWidth=3;g.stroke();g.fillStyle='#ffffff';g.font='bold 12px Arial';g.textAlign='center';g.fillText(p.name.slice(0,8),xx,yy+4);if(p.stunned){g.strokeStyle='#ff536f';g.lineWidth=5;g.beginPath();g.arc(xx,yy,33,0,Math.PI*2);g.stroke()}g.restore()});
+}
+async function poll(){try{state=await(await fetch('/api/state?room='+encodeURIComponent(roomCode),{headers:{'X-Teacher-Pin':teacherPin}})).json();if(!state.players)throw Error('관리 인증이 만료됐어요. 새로고침 후 PIN을 다시 입력해 주세요.');document.getElementById('players').innerHTML=state.players.map(p=>`<div class="rank">${esc(p.name)}${p.finished?' 🏁 '+p.rank+'등':''} · 장애물 ${p.hit_count}회 ${p.stunned?'💥 감속 중':''}</div>`).join('')||'아직 참가자가 없습니다.';document.getElementById('status').textContent=state.phase==='lobby'?`참가자 ${state.players.length}명 · 대기 중 · 장애물 코스`:state.phase==='race'?'장애물 피하며 레이스 진행 중!':'레이스 종료!';document.getElementById('results').innerHTML=state.winners.map(w=>`<div class="rank">${w.rank}등 🏆 ${esc(w.name)} · 장애물 ${w.hits||0}회</div>`).join('')||'<div class="rank">아직 결과가 없습니다.</div>';draw()}catch(e){document.getElementById('status').textContent=e.message}}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function connect(){teacherPin=document.getElementById('pin').value;try{let r=await fetch('/api/info',{headers:{'X-Teacher-Pin':teacherPin}}),d=await r.json();if(!r.ok)throw Error(d.error||'PIN을 확인해 주세요.');joinUrl=d.join_url;roomCode=d.room_code;document.getElementById('url').textContent=joinUrl;document.getElementById('roomCode').textContent=roomCode;document.getElementById('qr').innerHTML='';if(window.QRCode)new QRCode(document.getElementById('qr'),{text:joinUrl,width:150,height:150});document.getElementById('adminGate').style.display='none';document.getElementById('adminArea').style.display='grid';poll();pollTimer=setInterval(poll,250)}catch(e){document.getElementById('gateMsg').textContent=e.message}}
 document.getElementById('connect').onclick=connect;document.getElementById('pin').addEventListener('keydown',e=>{if(e.key==='Enter')connect()});
@@ -116,17 +169,22 @@ document.getElementById('copyResults').onclick=()=>{let t=(state?.winners||[]).m
 </script></body></html>'''
 
 PLAYER = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Jamie Race Player</title>
-<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;text-align:center;padding:18px;background:linear-gradient(#8e1727,#c83b45 55%,#0d5439);font-family:Arial,sans-serif;color:#fff4d8}.card{max-width:460px;margin:auto;padding:22px;background:#fff8e8;color:#17442f;border:4px solid #e5c16b;border-radius:22px;box-shadow:0 10px 25px #0005}.brand{font:bold 24px Georgia;letter-spacing:2px}h1{font:bold 27px Georgia;margin:7px}input{width:100%;padding:15px;border:2px solid #d8c38f;border-radius:12px;font-size:20px;text-align:center}button{border:0;border-radius:16px;font-size:23px;font-weight:bold;padding:18px;touch-action:none}.join{width:100%;margin-top:12px;background:#0d5439;color:#fff1c7}.controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.controls button{height:105px;background:linear-gradient(#f3d277,#c28c2d);color:#49320b}#boost{width:100%;height:66px;margin-top:12px;background:linear-gradient(#d94349,#a7192b);color:white}#msg{font-weight:bold;margin:15px 0;color:#0d5038}.track{height:18px;background:#e4d8bb;border-radius:20px;overflow:hidden}.bar{height:100%;width:0;background:linear-gradient(90deg,#168054,#e5b83e)}small{color:#69715f}</style></head><body><div class="card"><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1><h2>YOUR ORNAMENT RACE</h2>
-<div id="join"><p>이름을 입력하고 참가하세요!</p><input id="name" maxlength="14" placeholder="내 이름" autocomplete="nickname"><button class="join" id="enter">🎁 참가하기</button></div>
-<div id="game" hidden><h2 id="hello"></h2><div id="msg">선생님이 시작할 때까지 기다려 주세요.</div><div class="track"><div class="bar" id="bar"></div></div><div class="controls"><button id="left">⬅️</button><button id="right">➡️</button></div><button id="boost">⚡ BOOST! 달리기</button><p><small>좌우 버튼으로 방향을 조절하고 BOOST를 눌러 앞으로 가세요!</small></p></div></div>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;text-align:center;padding:14px;background:radial-gradient(ellipse at top,#34246e 0,#12102f 52%,#080d27 100%);font-family:Arial,sans-serif;color:#fff4d8}.card{max-width:480px;margin:auto;padding:18px;background:linear-gradient(160deg,#fff9ec,#f1e4c6);color:#173d36;border:3px solid #e4c46c;border-radius:23px;box-shadow:0 12px 34px #0008}.brand{font:bold 23px Georgia;letter-spacing:2px;color:#0d5038}h1{font:bold 25px Georgia;margin:6px;color:#a51d32}h2{font-size:18px;margin:8px}input{width:100%;padding:15px;border:2px solid #d8c38f;border-radius:12px;font-size:20px;text-align:center}button{border:0;border-radius:16px;font-size:23px;font-weight:bold;padding:18px;touch-action:none;user-select:none}.join{width:100%;margin-top:12px;background:#0d5439;color:#fff1c7}.gamehud{background:#101337;border:2px solid #7665cc;border-radius:15px;padding:10px;color:#eafcff;margin:10px 0}.gamehud strong{color:#ffe28a}#miniTrack{width:100%;height:auto;display:block;border-radius:15px;border:2px solid #5be9df;background:#090d28;box-shadow:0 0 18px #35ddd366}.track{height:14px;background:#d6d0bd;border-radius:20px;overflow:hidden;margin:10px 0}.bar{height:100%;width:0;background:linear-gradient(90deg,#16c99b,#e4c44b)}.controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.controls button{height:82px;background:linear-gradient(#f5d980,#c18b2c);color:#49320b;box-shadow:0 5px 0 #8c6421}.controls button:active,#boost:active{transform:translateY(3px);box-shadow:none}#boost{width:100%;height:66px;margin-top:12px;background:linear-gradient(#ef566d,#a7193e);color:white;box-shadow:0 5px 0 #67152d}#msg{font-weight:bold;margin:10px 0;color:#0d5038;min-height:26px}#hitCount{font-weight:bold;color:#9c2635}small{color:#69715f;line-height:1.5}
+</style></head><body><div class="card"><div class="brand">JAMIE ENGLISH</div><h1>🎄 CHRISTMAS PARTY 🎄</h1><h2>NEON ORNAMENT DODGE RACE</h2>
+<div id="join"><p>이름을 입력하고 장애물 레이스에 참가하세요!</p><input id="name" maxlength="14" placeholder="내 이름" autocomplete="nickname"><button class="join" id="enter">🎁 레이스 참가하기</button></div>
+<div id="game" hidden><h2 id="hello"></h2><div class="gamehud"><div id="msg">선생님이 시작할 때까지 기다려 주세요.</div><div>장애물 충돌 <strong id="hitCount">0회</strong></div></div><canvas id="miniTrack" width="420" height="360"></canvas><div class="track"><div class="bar" id="bar"></div></div><div class="controls"><button id="left">⬅️ LEFT</button><button id="right">RIGHT ➡️</button></div><button id="boost">⚡ BOOST! 누르고 달리기</button><p><small>다가오는 레이저와 움직이는 장애물을 피해 좌우로 이동하세요.<br>장애물에 부딪히면 잠시 느려져요. 빈틈을 찾아 통과하세요!</small></p></div></div>
 <script>
-const roomCode=new URLSearchParams(location.search).get('room')||'';let pid=null,playerToken='',steer=0,boost=false;
+const roomCode=new URLSearchParams(location.search).get('room')||'';let pid=null,playerToken='',steer=0,boost=false,lastState=null;const mini=document.getElementById('miniTrack'),mg=mini.getContext('2d');
 async function post(url,data){let r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,room:roomCode})}),d=await r.json();if(!r.ok)throw Error(d.error||'오류');return d}
 document.getElementById('enter').onclick=async()=>{try{if(!roomCode)throw Error('선생님이 보내준 참가 링크로 다시 접속해 주세요.');let d=await post('/api/join',{name:document.getElementById('name').value});pid=d.id;playerToken=d.token;document.getElementById('join').hidden=true;document.getElementById('game').hidden=false;document.getElementById('hello').textContent='🎄 '+d.name+' 선수, 준비!';poll()}catch(e){alert(e.message)}};
 function bind(id,s,b){let el=document.getElementById(id),down=e=>{e.preventDefault();steer=s;boost=!!b;send()},up=e=>{e.preventDefault();if(b)boost=false;else steer=0;send()};el.addEventListener('pointerdown',down);['pointerup','pointercancel','pointerleave'].forEach(v=>el.addEventListener(v,up))}
 async function send(){if(pid)try{await post('/api/control',{id:pid,token:playerToken,steer,boost})}catch(e){}}
 bind('left',-1,false);bind('right',1,false);bind('boost',0,true);setInterval(()=>{if(pid&&(steer!==0||boost))send()},140);
-async function poll(){if(!pid)return;try{let r=await fetch('/api/state?room='+encodeURIComponent(roomCode)),s=await r.json(),p=s.players?.find(v=>v.id===pid);if(!r.ok||!p){document.getElementById('msg').textContent=s.error||'참가 정보가 초기화됐어요. 선생님께 다시 참가 링크를 받아 주세요.';return}document.getElementById('bar').style.width=(p.progress*100)+'%';document.getElementById('msg').textContent=s.phase==='lobby'?'선생님이 레이스를 시작할 때까지 기다려 주세요!':s.phase==='race'?(p.finished?'결승선 통과! 🎉':'좌우로 움직이고 BOOST!'):(p.finished?`축하해요! ${p.rank}등입니다!`:'레이스가 끝났어요!')}catch(e){document.getElementById('msg').textContent='연결이 잠시 끊겼어요. 다시 연결 중입니다.'}setTimeout(poll,350)}
+function drawMini(p,s){let w=420,h=360;mg.clearRect(0,0,w,h);let bg=mg.createLinearGradient(0,0,0,h);bg.addColorStop(0,'#11143b');bg.addColorStop(1,'#080b24');mg.fillStyle=bg;mg.fillRect(0,0,w,h);for(let i=0;i<28;i++){mg.fillStyle=i%2?'#6deaff88':'#ffffff66';mg.beginPath();mg.arc((i*83+21)%w,(i*53+17)%h,1.5,0,Math.PI*2);mg.fill()}mg.strokeStyle='#38e6cf';mg.lineWidth=5;mg.shadowColor='#38e6cf';mg.shadowBlur=12;mg.beginPath();mg.moveTo(15,0);mg.lineTo(15,h);mg.moveTo(w-15,0);mg.lineTo(w-15,h);mg.stroke();mg.shadowBlur=0;
+ (s.obstacles||[]).forEach(o=>{let ahead=o.progress-p.progress;if(ahead<-.015||ahead>.34)return;let y=35+(ahead/.34)*255,x=24+o.current_x*372,ww=o.width*372;mg.save();mg.translate(x,y);mg.shadowColor=o.color;mg.shadowBlur=18;mg.fillStyle=o.color;mg.beginPath();mg.roundRect(-ww/2,-8,ww,16,8);mg.fill();mg.fillStyle='#fff';mg.beginPath();mg.roundRect(-ww/2+4,-3,ww-8,6,3);mg.fill();mg.restore()});
+ let px=24+p.x*372,py=315;mg.save();mg.shadowColor=p.color;mg.shadowBlur=22;mg.fillStyle=p.color;mg.beginPath();mg.arc(px,py,16,0,Math.PI*2);mg.fill();mg.strokeStyle='#fff';mg.lineWidth=3;mg.stroke();mg.restore();mg.fillStyle='#fff0b7';mg.font='bold 13px Arial';mg.textAlign='center';mg.fillText('YOU',px,py-24);mg.fillStyle='#b8c8ff';mg.font='12px Arial';mg.fillText('MOVE SIDEWAYS TO DODGE',w/2,h-10)}
+async function poll(){if(!pid)return;try{let r=await fetch('/api/state?room='+encodeURIComponent(roomCode)),s=await r.json(),p=s.players?.find(v=>v.id===pid);if(!r.ok||!p){document.getElementById('msg').textContent=s.error||'참가 정보가 초기화됐어요. 선생님께 다시 참가 링크를 받아 주세요.';return}lastState=s;document.getElementById('bar').style.width=(p.progress*100)+'%';document.getElementById('hitCount').textContent=p.hit_count+'회';document.getElementById('msg').textContent=p.stunned?'💥 '+p.last_hit+' 충돌! 잠시 감속 중!':s.phase==='lobby'?'선생님이 레이스를 시작할 때까지 기다려 주세요!':s.phase==='race'?(p.finished?'결승선 통과! 🎉':'장애물을 피하세요! 방향을 바꿔요!'):(p.finished?`축하해요! ${p.rank}등입니다!`:'레이스가 끝났어요!');drawMini(p,s)}catch(e){document.getElementById('msg').textContent='연결이 잠시 끊겼어요. 다시 연결 중입니다.'}setTimeout(poll,220)}
 </script></body></html>'''
 
 
@@ -213,6 +271,7 @@ class Handler(BaseHTTPRequestHandler):
                     "id": pid, "token": secrets.token_urlsafe(32), "name": name, "color": palette[len(room["players"]) % len(palette)],
                     "x": 0.5, "progress": 0.0, "finished": False, "rank": None,
                     "steer": 0, "boost": False, "touch": time.time(),
+                    "hit_count": 0, "last_hit": "", "slow_until": 0.0, "hit_ids": set(),
                 }
             return self.send_json({"id": pid, "token": room["players"][pid]["token"], "name": name})
 
@@ -235,8 +294,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "먼저 QR로 학생이 참가해야 해요."}, 400)
                 room["phase"] = "race"
                 room["winners"] = []
+                room["race_started_at"] = time.time()
                 for player in room["players"].values():
-                    player.update({"x": 0.5, "progress": 0.0, "finished": False, "rank": None})
+                    player.update({"x": 0.5, "progress": 0.0, "finished": False, "rank": None,
+                                   "hit_count": 0, "last_hit": "", "slow_until": 0.0, "hit_ids": set()})
             return self.send_json({"ok": True})
 
         if path == "/api/reset":
@@ -244,6 +305,7 @@ class Handler(BaseHTTPRequestHandler):
                 room["phase"] = "lobby"
                 room["players"] = {}
                 room["winners"] = []
+                room["race_started_at"] = None
                 try:
                     room["winner_count"] = max(1, min(10, int(data.get("winner_count", 3))))
                 except (TypeError, ValueError):
